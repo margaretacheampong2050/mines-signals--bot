@@ -1,5 +1,6 @@
 
 
+
 package main
 
 import (
@@ -38,65 +39,78 @@ func sendMessage(token string, chatID int64, text string) {
 	data := url.Values{}
 	data.Set("chat_id", fmt.Sprint(chatID))
 	data.Set("text", text)
-	_, err := http.PostForm(api, data)
+	resp, err := http.PostForm(api, data)
 	if err != nil {
 		log.Println(err)
+		return
 	}
+	defer resp.Body.Close()
+
+}
+
+func getUpdates(token string, offset int) ([]Update, error) {
+
+	api := fmt.Sprintf(
+		"https://api.telegram.org/bot%s/getUpdates?timeout=30&offset=%d",
+		token, offset,
+	)
+	client := &http.Client{Timeout: 40 * time.Second}
+	resp, err := client.Get(api)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	var result struct {
+		OK bool `json:"ok"`
+		Results []Update `json:"result"`
+	}
+	err = json.NewDecoder(resp.Body).Decode(&result)
+	if err != nil {
+		return nil, err
+	}
+	return result.Results, nil
 
 }
 
 func main() {
 
-	token := os.Getenv("TELEGRAM_BOT_TOKEN")
+	token := strings.TrimSpace(os.Getenv("TELEGRAM_BOT_TOKEN"))
 	if token == "" {
-		log.Fatal("Missing TELEGRAM_BOT_TOKEN")
+		log.Fatal("TELEGRAM_BOT_TOKEN is missing")
 	}
-	rand.Seed(time.Now().UnixNano())
+	log.Println("Mines Signals Bot started")
 	offset := 0
+	rng := rand.New(rand.NewSource(time.Now().UnixNano()))
 	for {
-		api := fmt.Sprintf(
-			"https://api.telegram.org/bot%s/getUpdates?timeout=30&offset=%d",
-			token, offset,
-		)
-		resp, err := http.Get(api)
+		updates, err := getUpdates(token, offset)
 		if err != nil {
-			time.Sleep(5 * time.Second)
+			log.Println("Telegram error:", err)
+			time.Sleep(3 * time.Second)
 			continue
 		}
-		var result struct {
-			OK bool `json:"ok"`
-			Results []Update `json:"result"`
-		}
-		err = json.NewDecoder(resp.Body).Decode(&result)
-		resp.Body.Close()
-		if err != nil {
-			time.Sleep(5 * time.Second)
-			continue
-		}
-		for _, update := range result.Results {
+		for _, update := range updates {
 			offset = update.UpdateID + 1
 			if update.Message == nil {
 				continue
 			}
-			msg := strings.TrimSpace(update.Message.Text)
 			chatID := update.Message.Chat.ID
+			msg := strings.TrimSpace(update.Message.Text)
 			switch msg {
 			case "/start":
 				sendMessage(token, chatID,
-					"Welcome to Mines Signals! 💎\n\n"+
-						"Board: 5x5\nMines: 5\n\n"+
-						"Type /signal for 5 random tile suggestions.")
+					"💎 Welcome to Mines Signals!\n\nBoard: 5x5\nMines: 5\n\nType /signal for 5 random tile suggestions.")
 			case "/signal":
-				tiles := rand.Perm(25)[:5]
+				tiles := rng.Perm(25)[:5]
 				var output strings.Builder
-				output.WriteString("💎 Random Mines suggestions\n\n")
-				for _, tile := range tiles {
-					fmt.Fprintf(&output, "Tile %d\n", tile+1)
+				output.WriteString("💎 Your 5 Random Mines Suggestions\n\n")
+				for i, tile := range tiles {
+					fmt.Fprintf(&output, "Tile %d: %d\n", i+1, tile+1)
 				}
-				output.WriteString("\nThese are random guesses, not guaranteed safe tiles.")
+				output.WriteString("\n⚠️ These are random suggestions, not guaranteed safe tiles.")
 				sendMessage(token, chatID, output.String())
 			default:
-				sendMessage(token, chatID, "Type /start or /signal")
+				sendMessage(token, chatID,
+					"Type /start to begin or /signal for random suggestions.")
 			}
 		}
 	}
